@@ -1,0 +1,6 @@
+**/build/
+**/target/
+**/release/
+**/__pycache__/
+**/.pytest_cache/
+*.pyc

@@ -1,0 +1,23 @@
+#
+# Copyright 2025, Colias Group, LLC
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+
+[workspace]
+resolver = "3"
+members = [
+    "tool/microkit",
+    "initialiser",
+]
+
+[workspace.dependencies.sel4-capdl-initializer]
+git = "https://github.com/seL4/rust-sel4"
+rev = "7a2321f2d84310ba7a09fe7f5988e6dcecde3566"
+
+[workspace.dependencies.sel4-capdl-initializer-types]
+git = "https://github.com/seL4/rust-sel4"
+rev = "7a2321f2d84310ba7a09fe7f5988e6dcecde3566"
+
+[profile.release.package.microkit-tool]
+strip = true

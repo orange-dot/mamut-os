@@ -1,0 +1,7 @@
+build/
+docs/book/
+.DS_Store
+*~
+\#*#
+.#*
+__pycache__

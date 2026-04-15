@@ -1,0 +1,70 @@
+# Copyright 2024, UNSW
+#
+# SPDX-License-Identifier: BSD-2-Clause
+
+name: Examples
+
+on:
+  pull_request:
+  push:
+    branches: [ "main" ]
+
+env:
+  MICROKIT_VERSION: 2.1.0-dev.12+2d5a1a6
+  MICROKIT_URL: https://trustworthy.systems/Downloads/microkit
+  SDFGEN_VERSION: 0.28.1
+
+jobs:
+  build_examples_linux_x86_64:
+    name: Build example systems (Linux x86-64 via apt)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout LionsOS repository
+        uses: actions/checkout@v4
+      - name: Download Microkit SDK
+        run: |
+          wget ${{ env.MICROKIT_URL }}/microkit-sdk-${{ env.MICROKIT_VERSION }}-linux-x86-64.tar.gz
+          tar xf microkit-sdk-${{ env.MICROKIT_VERSION }}-linux-x86-64.tar.gz
+      - name: Download WASI SDK
+        run: |
+          wget https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-27/wasi-sdk-27.0-x86_64-linux.tar.gz
+          tar xf wasi-sdk-27.0-x86_64-linux.tar.gz
+      - name: Install dependencies (apt)
+        run: |
+          sudo apt update && sudo apt install make cmake clang lld llvm device-tree-compiler qemu-system-arm
+      - name: Setup pyenv
+        run: |
+          python3 -m venv venv
+          ./venv/bin/pip install --upgrade sdfgen==${{ env.SDFGEN_VERSION }}
+      - name: Build and run examples
+        run: ./ci/examples.sh ${PWD} ${PWD}/microkit-sdk-${{ env.MICROKIT_VERSION }}
+        shell: bash
+        env:
+          PYTHON: ${{ github.workspace }}/venv/bin/python
+          WASI_SDK: ${{ github.workspace }}/wasi-sdk-27.0-x86_64-linux
+  build_examples_linux_x86_64_nix:
+    name: Build example systems (Linux x86-64 via Nix)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout LionsOS repository
+        uses: actions/checkout@v4
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+      - name: Run examples script
+        run: nix develop --ignore-environment -c bash -c './ci/examples.sh $(pwd) $MICROKIT_SDK'
+  build_examples_macos_aarch64_nix:
+    name: Build example systems (macOS ARM64 via Nix)
+    runs-on: [self-hosted, macos, ARM64]
+    steps:
+      - name: Checkout LionsOS repository
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+      # Because we use self-hosted actions and the checkout action does not clean submodules
+      # we need to manually clean the submodules of the repo.
+      - name: Clean submodules
+        run: |
+          git submodule foreach --recursive git clean -ffdx
+          git submodule foreach --recursive git reset --hard
+      - name: Run examples script
+        run: nix develop --ignore-environment -c bash -c './ci/examples.sh $(pwd) $MICROKIT_SDK'
