@@ -321,7 +321,7 @@ block Timeout {
 
 -- Thread state: size = 12 bytes
 block thread_state(blockingIPCBadge, blockingIPCCanGrant,
-                   blockingIPCCanGrantReply, blockingIPCIsCall,
+                   blockingIPCCanGrantReply, blockingIPCIsCall, blockingIPCRegisterOnly,
                    tcbQueued, blockingObject,
 #ifdef CONFIG_KERNEL_MCS
                    tcbInReleaseQueue, replyObject,
@@ -331,7 +331,7 @@ block thread_state(blockingIPCBadge, blockingIPCCanGrant,
     field blockingIPCCanGrant 1
     field blockingIPCCanGrantReply 1
     field blockingIPCIsCall 1
-    padding 1
+    field blockingIPCRegisterOnly 1
 
     -- this is fastpath-specific. it is useful to be able to write
     -- tsType and without changing tcbQueued or tcbInReleaseQueue

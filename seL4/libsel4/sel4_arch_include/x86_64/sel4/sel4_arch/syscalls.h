@@ -54,6 +54,9 @@ LIBSEL4_INLINE_FUNC void seL4_NBSendWithMRs(seL4_CPtr dest, seL4_MessageInfo_t m
 }
 
 #ifndef CONFIG_KERNEL_MCS
+/* Reg* is the x86_64 register-only IPC pilot. Payloads are limited to four
+ * message words and never fall back to the IPC buffer path.
+ */
 LIBSEL4_INLINE_FUNC void seL4_Reply(seL4_MessageInfo_t msgInfo)
 {
     x64_sys_reply(seL4_SysReply, msgInfo.words[0], seL4_GetMR(0), seL4_GetMR(1), seL4_GetMR(2), seL4_GetMR(3));
@@ -68,6 +71,24 @@ LIBSEL4_INLINE_FUNC void seL4_ReplyWithMRs(seL4_MessageInfo_t msgInfo,
                   (mr2 != seL4_Null) ? *mr2 : 0,
                   (mr3 != seL4_Null) ? *mr3 : 0
                  );
+}
+
+LIBSEL4_INLINE_FUNC void seL4_RegSend(seL4_CPtr dest, seL4_MessageInfo_t msgInfo,
+                                      seL4_Word msg0, seL4_Word msg1, seL4_Word msg2, seL4_Word msg3)
+{
+    x64_sys_send(seL4_SysRegSend, dest, msgInfo.words[0], msg0, msg1, msg2, msg3);
+}
+
+LIBSEL4_INLINE_FUNC void seL4_RegNBSend(seL4_CPtr dest, seL4_MessageInfo_t msgInfo,
+                                        seL4_Word msg0, seL4_Word msg1, seL4_Word msg2, seL4_Word msg3)
+{
+    x64_sys_send(seL4_SysRegNBSend, dest, msgInfo.words[0], msg0, msg1, msg2, msg3);
+}
+
+LIBSEL4_INLINE_FUNC void seL4_RegReply(seL4_MessageInfo_t msgInfo,
+                                       seL4_Word msg0, seL4_Word msg1, seL4_Word msg2, seL4_Word msg3)
+{
+    x64_sys_reply(seL4_SysRegReply, msgInfo.words[0], msg0, msg1, msg2, msg3);
 }
 #endif
 
@@ -166,6 +187,72 @@ LIBSEL4_INLINE_FUNC seL4_MessageInfo_t seL4_NBRecv(seL4_CPtr src, seL4_Word *sen
 
     return info;
 }
+
+#ifndef CONFIG_KERNEL_MCS
+LIBSEL4_INLINE_FUNC seL4_MessageInfo_t seL4_RegRecv(seL4_CPtr src, seL4_Word *sender,
+                                                    seL4_Word *msg0, seL4_Word *msg1,
+                                                    seL4_Word *msg2, seL4_Word *msg3)
+{
+    seL4_MessageInfo_t info;
+    seL4_Word badge = 0;
+    seL4_Word out0 = 0;
+    seL4_Word out1 = 0;
+    seL4_Word out2 = 0;
+    seL4_Word out3 = 0;
+
+    x64_sys_recv(seL4_SysRegRecv, src, &badge, &info.words[0], &out0, &out1, &out2, &out3, 0);
+
+    if (msg0) {
+        *msg0 = out0;
+    }
+    if (msg1) {
+        *msg1 = out1;
+    }
+    if (msg2) {
+        *msg2 = out2;
+    }
+    if (msg3) {
+        *msg3 = out3;
+    }
+    if (sender) {
+        *sender = badge;
+    }
+
+    return info;
+}
+
+LIBSEL4_INLINE_FUNC seL4_MessageInfo_t seL4_RegNBRecv(seL4_CPtr src, seL4_Word *sender,
+                                                      seL4_Word *msg0, seL4_Word *msg1,
+                                                      seL4_Word *msg2, seL4_Word *msg3)
+{
+    seL4_MessageInfo_t info;
+    seL4_Word badge = 0;
+    seL4_Word out0 = 0;
+    seL4_Word out1 = 0;
+    seL4_Word out2 = 0;
+    seL4_Word out3 = 0;
+
+    x64_sys_recv(seL4_SysRegNBRecv, src, &badge, &info.words[0], &out0, &out1, &out2, &out3, 0);
+
+    if (msg0) {
+        *msg0 = out0;
+    }
+    if (msg1) {
+        *msg1 = out1;
+    }
+    if (msg2) {
+        *msg2 = out2;
+    }
+    if (msg3) {
+        *msg3 = out3;
+    }
+    if (sender) {
+        *sender = badge;
+    }
+
+    return info;
+}
+#endif
 
 #ifdef CONFIG_KERNEL_MCS
 LIBSEL4_INLINE_FUNC seL4_MessageInfo_t seL4_Wait(seL4_CPtr src, seL4_Word *sender)
@@ -306,6 +393,36 @@ LIBSEL4_INLINE_FUNC seL4_MessageInfo_t seL4_CallWithMRs(seL4_CPtr dest, seL4_Mes
     return info;
 }
 
+#ifndef CONFIG_KERNEL_MCS
+LIBSEL4_INLINE_FUNC seL4_MessageInfo_t seL4_RegCall(seL4_CPtr dest, seL4_MessageInfo_t msgInfo,
+                                                    seL4_Word *msg0, seL4_Word *msg1,
+                                                    seL4_Word *msg2, seL4_Word *msg3)
+{
+    seL4_MessageInfo_t info;
+    seL4_Word in0 = msg0 ? *msg0 : 0;
+    seL4_Word in1 = msg1 ? *msg1 : 0;
+    seL4_Word in2 = msg2 ? *msg2 : 0;
+    seL4_Word in3 = msg3 ? *msg3 : 0;
+
+    x64_sys_send_recv(seL4_SysRegCall, dest, &dest, msgInfo.words[0], &info.words[0], &in0, &in1, &in2, &in3, 0);
+
+    if (msg0) {
+        *msg0 = in0;
+    }
+    if (msg1) {
+        *msg1 = in1;
+    }
+    if (msg2) {
+        *msg2 = in2;
+    }
+    if (msg3) {
+        *msg3 = in3;
+    }
+
+    return info;
+}
+#endif
+
 #ifdef CONFIG_KERNEL_MCS
 LIBSEL4_INLINE_FUNC seL4_MessageInfo_t seL4_ReplyRecv(seL4_CPtr dest, seL4_MessageInfo_t msgInfo, seL4_Word *sender,
                                                       seL4_CPtr reply)
@@ -334,6 +451,40 @@ LIBSEL4_INLINE_FUNC seL4_MessageInfo_t seL4_ReplyRecv(seL4_CPtr dest, seL4_Messa
 
     return info;
 }
+
+#ifndef CONFIG_KERNEL_MCS
+LIBSEL4_INLINE_FUNC seL4_MessageInfo_t seL4_RegReplyRecv(seL4_CPtr dest, seL4_MessageInfo_t msgInfo, seL4_Word *sender,
+                                                         seL4_Word *msg0, seL4_Word *msg1,
+                                                         seL4_Word *msg2, seL4_Word *msg3)
+{
+    seL4_MessageInfo_t info;
+    seL4_Word badge = 0;
+    seL4_Word in0 = msg0 ? *msg0 : 0;
+    seL4_Word in1 = msg1 ? *msg1 : 0;
+    seL4_Word in2 = msg2 ? *msg2 : 0;
+    seL4_Word in3 = msg3 ? *msg3 : 0;
+
+    x64_sys_send_recv(seL4_SysRegReplyRecv, dest, &badge, msgInfo.words[0], &info.words[0], &in0, &in1, &in2, &in3, dest);
+
+    if (msg0) {
+        *msg0 = in0;
+    }
+    if (msg1) {
+        *msg1 = in1;
+    }
+    if (msg2) {
+        *msg2 = in2;
+    }
+    if (msg3) {
+        *msg3 = in3;
+    }
+    if (sender) {
+        *sender = badge;
+    }
+
+    return info;
+}
+#endif
 
 #ifdef CONFIG_KERNEL_MCS
 LIBSEL4_INLINE_FUNC seL4_MessageInfo_t seL4_ReplyRecvWithMRs(seL4_CPtr dest, seL4_MessageInfo_t msgInfo,
@@ -803,4 +954,3 @@ LIBSEL4_INLINE_FUNC void seL4_SetTLSBase(seL4_Word tls_base)
     asm volatile("" ::: "memory");
 }
 #endif /* CONFIG_SET_TLS_BASE_SELF */
-

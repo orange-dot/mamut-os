@@ -20,8 +20,9 @@
 void sendIPC(bool_t blocking, bool_t do_call, word_t badge,
              bool_t canGrant, bool_t canGrantReply, bool_t canDonate, tcb_t *thread, endpoint_t *epptr)
 #else
-void sendIPC(bool_t blocking, bool_t do_call, word_t badge,
-             bool_t canGrant, bool_t canGrantReply, tcb_t *thread, endpoint_t *epptr)
+exception_t sendIPC(bool_t blocking, bool_t do_call, word_t badge,
+                    bool_t canGrant, bool_t canGrantReply, bool_t registerOnly,
+                    tcb_t *thread, endpoint_t *epptr)
 #endif
 {
     switch (endpoint_ptr_get_state(epptr)) {
@@ -43,6 +44,10 @@ void sendIPC(bool_t blocking, bool_t do_call, word_t badge,
                 &thread->tcbState, canGrantReply);
             thread_state_ptr_set_blockingIPCIsCall(
                 &thread->tcbState, do_call);
+#ifndef CONFIG_KERNEL_MCS
+            thread_state_ptr_set_blockingIPCRegisterOnly(
+                &thread->tcbState, registerOnly);
+#endif
 
             scheduleTCB(thread);
 
@@ -65,6 +70,16 @@ void sendIPC(bool_t blocking, bool_t do_call, word_t badge,
         /* Haskell error "Receive endpoint queue must not be empty" */
         assert(dest);
 
+#ifndef CONFIG_KERNEL_MCS
+        exception_t status;
+
+        if (ipcRegisterOnlyTransfer(thread, dest, registerOnly) &&
+            !ipcTransferCompatibleRegisterOnly(thread)) {
+            current_syscall_error.type = seL4_IllegalOperation;
+            return EXCEPTION_SYSCALL_ERROR;
+        }
+#endif
+
         /* Dequeue the first TCB */
         queue = tcbEPDequeue(dest, queue);
         ep_ptr_set_queue(epptr, queue);
@@ -74,7 +89,18 @@ void sendIPC(bool_t blocking, bool_t do_call, word_t badge,
         }
 
         /* Do the transfer */
-        doIPCTransfer(thread, epptr, badge, canGrant, dest);
+        status = doIPCTransfer(thread, epptr, badge, canGrant, dest,
+#ifdef CONFIG_KERNEL_MCS
+                      false
+#else
+                      ipcRegisterOnlyTransfer(thread, dest, registerOnly)
+#endif
+                     );
+#ifndef CONFIG_KERNEL_MCS
+        if (unlikely(status != EXCEPTION_NONE)) {
+            return status;
+        }
+#endif
 
 #ifdef CONFIG_KERNEL_MCS
         reply_t *reply = REPLY_PTR(thread_state_get_replyObject(dest->tcbState));
@@ -109,7 +135,7 @@ void sendIPC(bool_t blocking, bool_t do_call, word_t badge,
 
         if (do_call) {
             if (canGrant || canGrantReply) {
-                setupCallerCap(thread, dest, replyCanGrant);
+                setupCallerCap(thread, dest, replyCanGrant, registerOnly);
             } else {
                 setThreadState(thread, ThreadState_Inactive);
             }
@@ -118,12 +144,15 @@ void sendIPC(bool_t blocking, bool_t do_call, word_t badge,
         break;
     }
     }
+#ifndef CONFIG_KERNEL_MCS
+    return EXCEPTION_NONE;
+#endif
 }
 
 #ifdef CONFIG_KERNEL_MCS
 void receiveIPC(tcb_t *thread, cap_t cap, bool_t isBlocking, cap_t replyCap)
 #else
-void receiveIPC(tcb_t *thread, cap_t cap, bool_t isBlocking)
+exception_t receiveIPC(tcb_t *thread, cap_t cap, bool_t isBlocking, bool_t registerOnly)
 #endif
 {
     endpoint_t *epptr;
@@ -179,6 +208,8 @@ void receiveIPC(tcb_t *thread, cap_t cap, bool_t isBlocking)
 #else
                 thread_state_ptr_set_blockingIPCCanGrant(
                     &thread->tcbState, cap_endpoint_cap_get_capCanGrant(cap));
+                thread_state_ptr_set_blockingIPCRegisterOnly(
+                    &thread->tcbState, registerOnly);
 #endif
                 scheduleTCB(thread);
 
@@ -208,6 +239,16 @@ void receiveIPC(tcb_t *thread, cap_t cap, bool_t isBlocking)
             /* Haskell error "Send endpoint queue must not be empty" */
             assert(sender);
 
+#ifndef CONFIG_KERNEL_MCS
+            exception_t status;
+
+            if (ipcRegisterOnlyTransfer(sender, thread, registerOnly) &&
+                !ipcTransferCompatibleRegisterOnly(sender)) {
+                current_syscall_error.type = seL4_IllegalOperation;
+                return EXCEPTION_SYSCALL_ERROR;
+            }
+#endif
+
             /* Dequeue the first TCB */
             queue = tcbEPDequeue(sender, queue);
             ep_ptr_set_queue(epptr, queue);
@@ -224,8 +265,19 @@ void receiveIPC(tcb_t *thread, cap_t cap, bool_t isBlocking)
                 thread_state_ptr_get_blockingIPCCanGrantReply(&sender->tcbState);
 
             /* Do the transfer */
-            doIPCTransfer(sender, epptr, badge,
-                          canGrant, thread);
+            status = doIPCTransfer(sender, epptr, badge,
+                                   canGrant, thread,
+#ifdef CONFIG_KERNEL_MCS
+                                   false
+#else
+                                   ipcRegisterOnlyTransfer(sender, thread, registerOnly)
+#endif
+                                  );
+#ifndef CONFIG_KERNEL_MCS
+            if (unlikely(status != EXCEPTION_NONE)) {
+                return status;
+            }
+#endif
 
             do_call = thread_state_ptr_get_blockingIPCIsCall(&sender->tcbState);
 
@@ -260,7 +312,8 @@ void receiveIPC(tcb_t *thread, cap_t cap, bool_t isBlocking)
 #else
             if (do_call) {
                 if (canGrant || canGrantReply) {
-                    setupCallerCap(sender, thread, cap_endpoint_cap_get_capCanGrant(cap));
+                    setupCallerCap(sender, thread, cap_endpoint_cap_get_capCanGrant(cap),
+                                   thread_state_ptr_get_blockingIPCRegisterOnly(&sender->tcbState));
                 } else {
                     setThreadState(sender, ThreadState_Inactive);
                 }
@@ -273,23 +326,34 @@ void receiveIPC(tcb_t *thread, cap_t cap, bool_t isBlocking)
         }
         }
     }
+#ifndef CONFIG_KERNEL_MCS
+    return EXCEPTION_NONE;
+#endif
 }
 
-void replyFromKernel_error(tcb_t *thread)
+void replyFromKernel_error(tcb_t *thread, bool_t registerOnly)
 {
     word_t len;
     word_t *ipcBuffer;
 
-    ipcBuffer = lookupIPCBuffer(true, thread);
+    ipcBuffer = NULL;
+    if (!registerOnly) {
+        ipcBuffer = lookupIPCBuffer(true, thread);
+    }
     setRegister(thread, badgeRegister, 0);
+    /* The register-only path intentionally drives syscall errors without an
+     * IPC buffer. setMRs_syscall_error() already truncates to register state.
+     */
     len = setMRs_syscall_error(thread, ipcBuffer);
 
 #ifdef CONFIG_KERNEL_INVOCATION_REPORT_ERROR_IPC
-    char *debugBuffer = (char *)(ipcBuffer + DEBUG_MESSAGE_START + 1);
-    word_t add = strlcpy(debugBuffer, (char *)current_debug_error.errorMessage,
-                         DEBUG_MESSAGE_MAXLEN * sizeof(word_t));
+    if (ipcBuffer) {
+        char *debugBuffer = (char *)(ipcBuffer + DEBUG_MESSAGE_START + 1);
+        word_t add = strlcpy(debugBuffer, (char *)current_debug_error.errorMessage,
+                             DEBUG_MESSAGE_MAXLEN * sizeof(word_t));
 
-    len += (add / sizeof(word_t)) + 1;
+        len += (add / sizeof(word_t)) + 1;
+    }
 #endif
 
     setRegister(thread, msgInfoRegister, wordFromMessageInfo(

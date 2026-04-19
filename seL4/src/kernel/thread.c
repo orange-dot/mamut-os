@@ -28,6 +28,49 @@ transferCaps(seL4_MessageInfo_t info,
              endpoint_t *endpoint, tcb_t *receiver,
              word_t *receiveBuffer);
 
+bool_t ipcTransferCompatibleRegisterOnly(tcb_t *sender)
+{
+    seL4_MessageInfo_t tag = messageInfoFromWord(getRegister(sender, msgInfoRegister));
+
+    if (unlikely(seL4_Fault_get_seL4_FaultType(sender->tcbFault) != seL4_Fault_NullFault)) {
+        return false;
+    }
+
+    return seL4_MessageInfo_get_extraCaps(tag) == 0 &&
+           seL4_MessageInfo_get_length(tag) <= n_msgRegisters;
+}
+
+static inline bool_t threadBlockedIPCRegisterOnly(tcb_t *thread)
+{
+    switch (thread_state_get_tsType(thread->tcbState)) {
+    case ThreadState_BlockedOnSend:
+    case ThreadState_BlockedOnReceive:
+    case ThreadState_BlockedOnReply:
+        return thread_state_get_blockingIPCRegisterOnly(thread->tcbState);
+    default:
+        return false;
+    }
+}
+
+bool_t ipcRegisterOnlyTransfer(tcb_t *sender, tcb_t *receiver, bool_t currentRegisterOnly)
+{
+    return currentRegisterOnly ||
+           threadBlockedIPCRegisterOnly(sender) ||
+           threadBlockedIPCRegisterOnly(receiver);
+}
+
+static void doRegisterOnlyTransfer(tcb_t *sender, word_t badge, tcb_t *receiver)
+{
+    seL4_MessageInfo_t tag = messageInfoFromWord(getRegister(sender, msgInfoRegister));
+    word_t length = copyMRs(sender, NULL, receiver, NULL, seL4_MessageInfo_get_length(tag));
+
+    tag = seL4_MessageInfo_set_extraCaps(tag, 0);
+    tag = seL4_MessageInfo_set_capsUnwrapped(tag, 0);
+    tag = seL4_MessageInfo_set_length(tag, length);
+    setRegister(receiver, msgInfoRegister, wordFromMessageInfo(tag));
+    setRegister(receiver, badgeRegister, badge);
+}
+
 BOOT_CODE void configureIdleThread(tcb_t *tcb)
 {
     tcb->tcbFlags = seL4_TCBFlag_fpuDisabled;
@@ -111,10 +154,19 @@ void restart(tcb_t *target)
     }
 }
 
-void doIPCTransfer(tcb_t *sender, endpoint_t *endpoint, word_t badge,
-                   bool_t grant, tcb_t *receiver)
+exception_t doIPCTransfer(tcb_t *sender, endpoint_t *endpoint, word_t badge,
+                          bool_t grant, tcb_t *receiver, bool_t registerOnly)
 {
     void *receiveBuffer, *sendBuffer;
+
+    if (registerOnly) {
+        if (unlikely(!ipcTransferCompatibleRegisterOnly(sender))) {
+            current_syscall_error.type = seL4_IllegalOperation;
+            return EXCEPTION_SYSCALL_ERROR;
+        }
+        doRegisterOnlyTransfer(sender, badge, receiver);
+        return EXCEPTION_NONE;
+    }
 
     receiveBuffer = lookupIPCBuffer(true, receiver);
 
@@ -125,12 +177,15 @@ void doIPCTransfer(tcb_t *sender, endpoint_t *endpoint, word_t badge,
     } else {
         doFaultTransfer(badge, sender, receiver, receiveBuffer);
     }
+
+    return EXCEPTION_NONE;
 }
 
 #ifdef CONFIG_KERNEL_MCS
 void doReplyTransfer(tcb_t *sender, reply_t *reply, bool_t grant)
 #else
-void doReplyTransfer(tcb_t *sender, tcb_t *receiver, cte_t *slot, bool_t grant)
+exception_t doReplyTransfer(tcb_t *sender, tcb_t *receiver, cte_t *slot, bool_t grant,
+                            bool_t registerOnly)
 #endif
 {
 #ifdef CONFIG_KERNEL_MCS
@@ -154,9 +209,28 @@ void doReplyTransfer(tcb_t *sender, tcb_t *receiver, cte_t *slot, bool_t grant)
            ThreadState_BlockedOnReply);
 #endif
 
+#ifndef CONFIG_KERNEL_MCS
+    registerOnly = ipcRegisterOnlyTransfer(sender, receiver, registerOnly);
+    if (registerOnly && unlikely(!ipcTransferCompatibleRegisterOnly(sender))) {
+        current_syscall_error.type = seL4_IllegalOperation;
+        return EXCEPTION_SYSCALL_ERROR;
+    }
+#endif
+
     word_t fault_type = seL4_Fault_get_seL4_FaultType(receiver->tcbFault);
     if (likely(fault_type == seL4_Fault_NullFault)) {
-        doIPCTransfer(sender, NULL, 0, grant, receiver);
+        exception_t status = doIPCTransfer(sender, NULL, 0, grant, receiver,
+#ifdef CONFIG_KERNEL_MCS
+                                           false
+#else
+                                           registerOnly
+#endif
+                                          );
+#ifndef CONFIG_KERNEL_MCS
+        if (unlikely(status != EXCEPTION_NONE)) {
+            return status;
+        }
+#endif
 #ifdef CONFIG_KERNEL_MCS
         setThreadState(receiver, ThreadState_Running);
 #else
@@ -166,6 +240,12 @@ void doReplyTransfer(tcb_t *sender, tcb_t *receiver, cte_t *slot, bool_t grant)
         possibleSwitchTo(receiver);
 #endif
     } else {
+#ifndef CONFIG_KERNEL_MCS
+        if (registerOnly) {
+            current_syscall_error.type = seL4_IllegalOperation;
+            return EXCEPTION_SYSCALL_ERROR;
+        }
+#endif
 #ifndef CONFIG_KERNEL_MCS
         /** GHOSTUPD: "(True, gs_set_assn cteDeleteOne_'proc (ucast cap_reply_cap))" */
         cteDeleteOne(slot);
@@ -196,6 +276,10 @@ void doReplyTransfer(tcb_t *sender, tcb_t *receiver, cte_t *slot, bool_t grant)
             }
         }
     }
+#endif
+
+#ifndef CONFIG_KERNEL_MCS
+    return EXCEPTION_NONE;
 #endif
 }
 

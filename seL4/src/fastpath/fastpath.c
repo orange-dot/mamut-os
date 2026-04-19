@@ -16,7 +16,7 @@
 static inline
 FORCE_INLINE
 #endif
-void NORETURN fastpath_call(word_t cptr, word_t msgInfo)
+static void NORETURN fastpath_call_with_syscall(word_t cptr, word_t msgInfo, syscall_t syscall)
 {
     seL4_MessageInfo_t info;
     cap_t ep_cap;
@@ -39,7 +39,7 @@ void NORETURN fastpath_call(word_t cptr, word_t msgInfo)
      * saved fault. */
     if (unlikely(fastpath_mi_check(msgInfo) ||
                  fault_type != seL4_Fault_NullFault)) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
 
     /* Lookup the cap */
@@ -48,7 +48,7 @@ void NORETURN fastpath_call(word_t cptr, word_t msgInfo)
     /* Check it's an endpoint */
     if (unlikely(!cap_capType_equals(ep_cap, cap_endpoint_cap) ||
                  !cap_endpoint_cap_get_capCanSend(ep_cap))) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
 
     /* Get the endpoint address */
@@ -60,13 +60,13 @@ void NORETURN fastpath_call(word_t cptr, word_t msgInfo)
 
     /* Check that there's a thread waiting to receive */
     if (unlikely(endpoint_ptr_get_state(ep_ptr) != EPState_Recv)) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
 
     /* ensure we are not single stepping the destination in ia32 */
 #if defined(CONFIG_HARDWARE_DEBUG_API) && defined(CONFIG_ARCH_IA32)
     if (unlikely(dest->tcbArch.tcbContext.breakpointState.single_step_enabled)) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
 #endif
 
@@ -78,7 +78,7 @@ void NORETURN fastpath_call(word_t cptr, word_t msgInfo)
 
     /* Ensure that the destination has a valid VTable. */
     if (unlikely(! isValidVTableRoot_fp(newVTable))) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
 
 #ifdef CONFIG_ARCH_AARCH32
@@ -101,12 +101,12 @@ void NORETURN fastpath_call(word_t cptr, word_t msgInfo)
     asid_map_t asid_map = findMapForASID(asid);
     if (unlikely(asid_map_get_type(asid_map) != asid_map_asid_map_vspace ||
                  VSPACE_PTR(asid_map_asid_map_vspace_get_vspace_root(asid_map)) != cap_pd)) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
     /* Ensure the vmid is valid. */
     if (unlikely(!asid_map_asid_map_vspace_get_stored_vmid_valid(asid_map))) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
     /* vmids are the tags used instead of hw_asids in hyp mode */
     stored_hw_asid.words[0] = asid_map_asid_map_vspace_get_stored_hw_vmid(asid_map);
@@ -125,42 +125,42 @@ void NORETURN fastpath_call(word_t cptr, word_t msgInfo)
     /* ensure only the idle thread or lower prio threads are present in the scheduler */
     if (unlikely(dest->tcbPriority < NODE_STATE(ksCurThread->tcbPriority) &&
                  !isHighestPrio(dom, dest->tcbPriority))) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
 
     /* Ensure that the endpoint has has grant or grant-reply rights so that we can
      * create the reply cap */
     if (unlikely(!cap_endpoint_cap_get_capCanGrant(ep_cap) &&
                  !cap_endpoint_cap_get_capCanGrantReply(ep_cap))) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
 
 #ifdef CONFIG_ARCH_AARCH32
     if (unlikely(!pde_pde_invalid_get_stored_asid_valid(stored_hw_asid))) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
 #endif
 
     /* Ensure the original caller is in the current domain and can be scheduled directly. */
     if (unlikely(dest->tcbDomain != ksCurDomain && 0 < maxDom)) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
 
 #ifdef CONFIG_KERNEL_MCS
     if (unlikely(dest->tcbSchedContext != NULL)) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
 
     reply_t *reply = thread_state_get_replyObject_np(dest->tcbState);
     if (unlikely(reply == NULL)) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
 #endif
 
 #ifdef ENABLE_SMP_SUPPORT
     /* Ensure both threads have the same affinity */
     if (unlikely(NODE_STATE(ksCurThread)->tcbAffinity != dest->tcbAffinity)) {
-        slowpath(SysCall);
+        slowpath(syscall);
     }
 #endif /* ENABLE_SMP_SUPPORT */
 
@@ -187,6 +187,10 @@ void NORETURN fastpath_call(word_t cptr, word_t msgInfo)
     /* Unlink dest <-> reply, link src (cur thread) <-> reply */
     thread_state_ptr_set_tsType_np(&NODE_STATE(ksCurThread)->tcbState,
                                    ThreadState_BlockedOnReply);
+#ifndef CONFIG_KERNEL_MCS
+    thread_state_ptr_set_blockingIPCRegisterOnly(
+        &NODE_STATE(ksCurThread)->tcbState, syscall == SysRegCall);
+#endif
 #ifdef CONFIG_KERNEL_MCS
     thread_state_ptr_set_replyObject_np(&dest->tcbState, 0);
     thread_state_ptr_set_replyObject_np(&NODE_STATE(ksCurThread)->tcbState, REPLY_REF(reply));
@@ -232,14 +236,26 @@ void NORETURN fastpath_call(word_t cptr, word_t msgInfo)
     fastpath_restore(badge, msgInfo, NODE_STATE(ksCurThread));
 }
 
+void NORETURN fastpath_call(word_t cptr, word_t msgInfo)
+{
+    fastpath_call_with_syscall(cptr, msgInfo, SysCall);
+}
+
+#ifndef CONFIG_KERNEL_MCS
+void NORETURN fastpath_reg_call(word_t cptr, word_t msgInfo)
+{
+    fastpath_call_with_syscall(cptr, msgInfo, SysRegCall);
+}
+#endif
+
 #ifdef CONFIG_ARCH_ARM
 static inline
 FORCE_INLINE
 #endif
 #ifdef CONFIG_KERNEL_MCS
-void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo, word_t reply)
+static void NORETURN fastpath_reply_recv_with_syscall(word_t cptr, word_t msgInfo, word_t reply, syscall_t syscall)
 #else
-void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
+static void NORETURN fastpath_reply_recv_with_syscall(word_t cptr, word_t msgInfo, syscall_t syscall)
 #endif
 {
     seL4_MessageInfo_t info;
@@ -265,7 +281,7 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
      * saved fault. */
     if (unlikely(fastpath_mi_check(msgInfo) ||
                  fault_type != seL4_Fault_NullFault)) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 
     /* Lookup the cap */
@@ -275,7 +291,7 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
     /* Check it's an endpoint */
     if (unlikely(!cap_capType_equals(ep_cap, cap_endpoint_cap) ||
                  !cap_endpoint_cap_get_capCanReceive(ep_cap))) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 
 #ifdef CONFIG_KERNEL_MCS
@@ -284,14 +300,14 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
 
     /* check it's a reply object */
     if (unlikely(!cap_capType_equals(reply_cap, cap_reply_cap))) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 #endif
 
     /* Check there is nothing waiting on the notification */
     if (unlikely(NODE_STATE(ksCurThread)->tcbBoundNotification &&
                  notification_ptr_get_state(NODE_STATE(ksCurThread)->tcbBoundNotification) == NtfnState_Active)) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 
     /* Get the endpoint address */
@@ -299,7 +315,7 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
 
     /* Check that there's not a thread waiting to send */
     if (unlikely(endpoint_ptr_get_state(ep_ptr) == EPState_Send)) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 
 #ifdef CONFIG_KERNEL_MCS
@@ -310,7 +326,7 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
     if (unlikely(reply_ptr->replyTCB == NULL ||
                  call_stack_get_isHead(reply_ptr->replyNext) == 0 ||
                  SC_PTR(call_stack_get_callStackPtr(reply_ptr->replyNext)) != NODE_STATE(ksCurThread)->tcbSchedContext)) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 
     /* Determine who the caller is. */
@@ -320,7 +336,7 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
     cte_t *callerSlot = TCB_PTR_CTE_PTR(NODE_STATE(ksCurThread), tcbCaller);
     cap_t callerCap = callerSlot->cap;
     if (unlikely(!fastpath_reply_cap_check(callerCap))) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 
     /* Determine who the caller is. */
@@ -330,7 +346,7 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
     /* ensure we are not single stepping the caller in ia32 */
 #if defined(CONFIG_HARDWARE_DEBUG_API) && defined(CONFIG_ARCH_IA32)
     if (unlikely(caller->tcbArch.tcbContext.breakpointState.single_step_enabled)) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 #endif
 
@@ -341,11 +357,11 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
     /* Change this as more types of faults are supported */
 #ifndef CONFIG_EXCEPTION_FASTPATH
     if (unlikely(fault_type != seL4_Fault_NullFault)) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 #else
     if (unlikely(fault_type != seL4_Fault_NullFault && fault_type != seL4_Fault_VMFault)) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 #endif
 
@@ -357,7 +373,7 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
 
     /* Ensure that the destination has a valid MMU. */
     if (unlikely(! isValidVTableRoot_fp(newVTable))) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 
 #ifdef CONFIG_ARCH_AARCH32
@@ -378,12 +394,12 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
     asid_map_t asid_map = findMapForASID(asid);
     if (unlikely(asid_map_get_type(asid_map) != asid_map_asid_map_vspace ||
                  VSPACE_PTR(asid_map_asid_map_vspace_get_vspace_root(asid_map)) != cap_pd)) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
     /* Ensure the vmid is valid. */
     if (unlikely(!asid_map_asid_map_vspace_get_stored_vmid_valid(asid_map))) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 
     /* vmids are the tags used instead of hw_asids in hyp mode */
@@ -400,31 +416,31 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
     /* Ensure the original caller can be scheduled directly. */
     dom = maxDom ? ksCurDomain : 0;
     if (unlikely(!isHighestPrio(dom, caller->tcbPriority))) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 
 #ifdef CONFIG_ARCH_AARCH32
     /* Ensure the HWASID is valid. */
     if (unlikely(!pde_pde_invalid_get_stored_asid_valid(stored_hw_asid))) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 #endif
 
     /* Ensure the original caller is in the current domain and can be scheduled directly. */
     if (unlikely(caller->tcbDomain != ksCurDomain && 0 < maxDom)) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 
 #ifdef CONFIG_KERNEL_MCS
     if (unlikely(caller->tcbSchedContext != NULL)) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 #endif
 
 #ifdef ENABLE_SMP_SUPPORT
     /* Ensure both threads have the same affinity */
     if (unlikely(NODE_STATE(ksCurThread)->tcbAffinity != caller->tcbAffinity)) {
-        slowpath(SysReplyRecv);
+        slowpath(syscall);
     }
 #endif /* ENABLE_SMP_SUPPORT */
 
@@ -448,6 +464,8 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
     thread_state_ptr_set_replyObject_np(&NODE_STATE(ksCurThread)->tcbState, REPLY_REF(reply_ptr));
     reply_ptr->replyTCB = NODE_STATE(ksCurThread);
 #else
+    thread_state_ptr_set_blockingIPCRegisterOnly(
+        &NODE_STATE(ksCurThread)->tcbState, syscall == SysRegReplyRecv);
     thread_state_ptr_set_blockingIPCCanGrant(&NODE_STATE(ksCurThread)->tcbState,
                                              cap_endpoint_cap_get_capCanGrant(ep_cap));;
 #endif
@@ -549,6 +567,23 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
     }
 #endif
 }
+
+#ifdef CONFIG_KERNEL_MCS
+void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo, word_t reply)
+{
+    fastpath_reply_recv_with_syscall(cptr, msgInfo, reply, SysReplyRecv);
+}
+#else
+void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
+{
+    fastpath_reply_recv_with_syscall(cptr, msgInfo, SysReplyRecv);
+}
+
+void NORETURN fastpath_reg_reply_recv(word_t cptr, word_t msgInfo)
+{
+    fastpath_reply_recv_with_syscall(cptr, msgInfo, SysRegReplyRecv);
+}
+#endif
 
 #ifdef CONFIG_SIGNAL_FASTPATH
 #ifdef CONFIG_ARCH_ARM
@@ -852,6 +887,9 @@ void NORETURN fastpath_vm_fault(vm_fault_type_t type)
 
     /* Unlink dest <-> reply, link src (cur thread) <-> reply */
     thread_state_ptr_set_tsType_np(&NODE_STATE(ksCurThread)->tcbState, ThreadState_BlockedOnReply);
+#ifndef CONFIG_KERNEL_MCS
+    thread_state_ptr_set_blockingIPCRegisterOnly(&NODE_STATE(ksCurThread)->tcbState, false);
+#endif
 #ifdef CONFIG_KERNEL_MCS
 
     thread_state_ptr_set_replyObject_np(&dest->tcbState, 0);

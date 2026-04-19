@@ -168,6 +168,11 @@ void VISIBLE NORETURN c_handle_syscall(word_t cptr, word_t msgInfo, syscall_t sy
     if (syscall == (syscall_t)SysCall) {
         fastpath_call(cptr, msgInfo);
         UNREACHABLE();
+#ifndef CONFIG_KERNEL_MCS
+    } else if (syscall == (syscall_t)SysRegCall) {
+        fastpath_reg_call(cptr, msgInfo);
+        UNREACHABLE();
+#endif
     } else if (syscall == (syscall_t)SysReplyRecv) {
 #ifdef CONFIG_KERNEL_MCS
         fastpath_reply_recv(cptr, msgInfo, reply);
@@ -175,6 +180,11 @@ void VISIBLE NORETURN c_handle_syscall(word_t cptr, word_t msgInfo, syscall_t sy
         fastpath_reply_recv(cptr, msgInfo);
 #endif
         UNREACHABLE();
+#ifndef CONFIG_KERNEL_MCS
+    } else if (syscall == (syscall_t)SysRegReplyRecv) {
+        fastpath_reg_reply_recv(cptr, msgInfo);
+        UNREACHABLE();
+#endif
     }
 #endif /* CONFIG_FASTPATH */
     slowpath(syscall);

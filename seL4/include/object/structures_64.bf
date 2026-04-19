@@ -318,7 +318,7 @@ block Timeout {
 
 -- Thread state: size = 24 bytes
 block thread_state(blockingIPCBadge, blockingIPCCanGrant,
-                   blockingIPCCanGrantReply, blockingIPCIsCall,
+                   blockingIPCCanGrantReply, blockingIPCIsCall, blockingIPCRegisterOnly,
 #ifdef CONFIG_KERNEL_MCS
                    tcbQueued, tsType,
                    tcbInReleaseQueue, blockingObject, replyObject) {
@@ -331,11 +331,12 @@ block thread_state(blockingIPCBadge, blockingIPCCanGrant,
 #ifdef CONFIG_KERNEL_MCS
     field_ptr(4) replyObject        59
 #else
-    padding                         60
+    padding                         59
 #endif
     field blockingIPCCanGrant       1
     field blockingIPCCanGrantReply  1
     field blockingIPCIsCall         1
+    field blockingIPCRegisterOnly   1
     field tcbQueued                 1
 #ifdef CONFIG_KERNEL_MCS
     field tcbInReleaseQueue         1

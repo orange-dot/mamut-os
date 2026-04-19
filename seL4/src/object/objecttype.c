@@ -629,7 +629,7 @@ exception_t decodeInvocation(word_t invLabel, word_t length,
 #else
 exception_t decodeInvocation(word_t invLabel, word_t length,
                              cptr_t capIndex, cte_t *slot, cap_t cap,
-                             bool_t block, bool_t call,
+                             bool_t block, bool_t call, bool_t registerOnly,
                              word_t *buffer)
 #endif
 {
@@ -672,7 +672,7 @@ exception_t decodeInvocation(word_t invLabel, word_t length,
                    EP_PTR(cap_endpoint_cap_get_capEPPtr(cap)),
                    cap_endpoint_cap_get_capEPBadge(cap),
                    cap_endpoint_cap_get_capCanGrant(cap),
-                   cap_endpoint_cap_get_capCanGrantReply(cap), block, call);
+                   cap_endpoint_cap_get_capCanGrantReply(cap), block, call, registerOnly);
 #endif
 
     case cap_notification_cap: {
@@ -794,11 +794,10 @@ exception_t performInvocation_Endpoint(endpoint_t *ep, word_t badge,
 #else
 exception_t performInvocation_Endpoint(endpoint_t *ep, word_t badge,
                                        bool_t canGrant, bool_t canGrantReply,
-                                       bool_t block, bool_t call)
+                                       bool_t block, bool_t call, bool_t registerOnly)
 {
-    sendIPC(block, call, badge, canGrant, canGrantReply, NODE_STATE(ksCurThread), ep);
-
-    return EXCEPTION_NONE;
+    return sendIPC(block, call, badge, canGrant, canGrantReply, registerOnly,
+                   NODE_STATE(ksCurThread), ep);
 }
 #endif
 
@@ -818,8 +817,7 @@ exception_t performInvocation_Reply(tcb_t *thread, reply_t *reply, bool_t canGra
 #else
 exception_t performInvocation_Reply(tcb_t *thread, cte_t *slot, bool_t canGrant)
 {
-    doReplyTransfer(NODE_STATE(ksCurThread), thread, slot, canGrant);
-    return EXCEPTION_NONE;
+    return doReplyTransfer(NODE_STATE(ksCurThread), thread, slot, canGrant, false);
 }
 #endif
 

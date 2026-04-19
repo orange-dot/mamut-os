@@ -347,12 +347,13 @@ void setExtraBadge(word_t *bufferPtr, word_t badge,
 }
 
 #ifndef CONFIG_KERNEL_MCS
-void setupCallerCap(tcb_t *sender, tcb_t *receiver, bool_t canGrant)
+void setupCallerCap(tcb_t *sender, tcb_t *receiver, bool_t canGrant, bool_t registerOnly)
 {
     cte_t *replySlot, *callerSlot;
     cap_t masterCap UNUSED, callerCap UNUSED;
 
     setThreadState(sender, ThreadState_BlockedOnReply);
+    thread_state_ptr_set_blockingIPCRegisterOnly(&sender->tcbState, registerOnly);
     replySlot = TCB_PTR_CTE_PTR(sender, tcbReply);
     masterCap = replySlot->cap;
     /* Haskell error: "Sender must have a valid master reply cap" */

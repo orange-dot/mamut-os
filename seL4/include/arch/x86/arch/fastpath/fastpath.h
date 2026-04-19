@@ -21,9 +21,19 @@ NORETURN;
 void fastpath_call(word_t cptr, word_t r_msgInfo)
 NORETURN;
 
+#ifndef CONFIG_KERNEL_MCS
+void fastpath_reg_call(word_t cptr, word_t r_msgInfo)
+NORETURN;
+#endif
+
 #ifdef CONFIG_KERNEL_MCS
 void fastpath_reply_recv(word_t cptr, word_t r_msgInfo, word_t reply)
 #else
 void fastpath_reply_recv(word_t cptr, word_t r_msgInfo)
 #endif
 NORETURN;
+
+#ifndef CONFIG_KERNEL_MCS
+void fastpath_reg_reply_recv(word_t cptr, word_t r_msgInfo)
+NORETURN;
+#endif

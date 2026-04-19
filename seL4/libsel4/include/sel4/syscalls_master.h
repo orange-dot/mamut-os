@@ -149,6 +149,34 @@ seL4_ReplyRecv(seL4_CPtr dest, seL4_MessageInfo_t msgInfo, seL4_Word *sender);
 LIBSEL4_INLINE_FUNC seL4_MessageInfo_t
 seL4_NBRecv(seL4_CPtr src, seL4_Word *sender);
 
+LIBSEL4_INLINE_FUNC void
+seL4_RegSend(seL4_CPtr dest, seL4_MessageInfo_t msgInfo,
+             seL4_Word msg0, seL4_Word msg1, seL4_Word msg2, seL4_Word msg3);
+
+LIBSEL4_INLINE_FUNC void
+seL4_RegNBSend(seL4_CPtr dest, seL4_MessageInfo_t msgInfo,
+               seL4_Word msg0, seL4_Word msg1, seL4_Word msg2, seL4_Word msg3);
+
+LIBSEL4_INLINE_FUNC seL4_MessageInfo_t
+seL4_RegRecv(seL4_CPtr src, seL4_Word *sender,
+             seL4_Word *msg0, seL4_Word *msg1, seL4_Word *msg2, seL4_Word *msg3);
+
+LIBSEL4_INLINE_FUNC seL4_MessageInfo_t
+seL4_RegNBRecv(seL4_CPtr src, seL4_Word *sender,
+               seL4_Word *msg0, seL4_Word *msg1, seL4_Word *msg2, seL4_Word *msg3);
+
+LIBSEL4_INLINE_FUNC seL4_MessageInfo_t
+seL4_RegCall(seL4_CPtr dest, seL4_MessageInfo_t msgInfo,
+             seL4_Word *msg0, seL4_Word *msg1, seL4_Word *msg2, seL4_Word *msg3);
+
+LIBSEL4_INLINE_FUNC void
+seL4_RegReply(seL4_MessageInfo_t msgInfo,
+              seL4_Word msg0, seL4_Word msg1, seL4_Word msg2, seL4_Word msg3);
+
+LIBSEL4_INLINE_FUNC seL4_MessageInfo_t
+seL4_RegReplyRecv(seL4_CPtr src, seL4_MessageInfo_t msgInfo, seL4_Word *sender,
+                  seL4_Word *msg0, seL4_Word *msg1, seL4_Word *msg2, seL4_Word *msg3);
+
 /**
  * @xmlonly <manual name="Yield" label="sel4_yield"/> @endxmlonly
  * @brief Donate the remaining timeslice to a thread of the same priority
@@ -228,4 +256,3 @@ LIBSEL4_INLINE_FUNC seL4_MessageInfo_t
 seL4_Poll(seL4_CPtr src, seL4_Word *sender);
 
 /** @} */
-

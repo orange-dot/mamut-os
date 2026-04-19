@@ -167,7 +167,7 @@ tcb_queue_t tcbEPDequeue(tcb_t *tcb, tcb_queue_t queue);
 tcb_queue_t tcbEPAppend(tcb_t *tcb, tcb_queue_t queue);
 tcb_queue_t tcbEPDequeue(tcb_t *tcb, tcb_queue_t queue);
 
-void setupCallerCap(tcb_t *sender, tcb_t *receiver, bool_t canGrant);
+void setupCallerCap(tcb_t *sender, tcb_t *receiver, bool_t canGrant, bool_t registerOnly);
 void deleteCallerCap(tcb_t *receiver);
 #endif
 
@@ -270,4 +270,3 @@ exception_t CONST Arch_performTransfer(word_t arch, tcb_t *tcb_src,
 #ifdef CONFIG_DEBUG_BUILD
 void setThreadName(tcb_t *thread, const char *name);
 #endif /* CONFIG_DEBUG_BUILD */
-

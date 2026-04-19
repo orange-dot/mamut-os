@@ -18,6 +18,13 @@
             <syscall name="Reply"     />
             <syscall name="Yield"     />
             <syscall name="NBRecv"    />
+            <syscall name="RegCall"   />
+            <syscall name="RegReplyRecv" />
+            <syscall name="RegSend"   />
+            <syscall name="RegNBSend" />
+            <syscall name="RegRecv"   />
+            <syscall name="RegReply"  />
+            <syscall name="RegNBRecv" />
         </config>
     </api-master>
     <api-mcs>

@@ -284,9 +284,10 @@ exception_t handleVMFaultEvent(vm_fault_type_t vm_faultType)
 }
 
 #ifdef CONFIG_KERNEL_MCS
-static exception_t handleInvocation(bool_t isCall, bool_t isBlocking, bool_t canDonate, bool_t firstPhase, cptr_t cptr)
+static exception_t handleInvocation(bool_t isCall, bool_t isBlocking, bool_t canDonate,
+                                    bool_t firstPhase, bool_t UNUSED registerOnly, cptr_t cptr)
 #else
-static exception_t handleInvocation(bool_t isCall, bool_t isBlocking)
+static exception_t handleInvocation(bool_t isCall, bool_t isBlocking, bool_t registerOnly)
 #endif
 {
     seL4_MessageInfo_t info;
@@ -317,16 +318,31 @@ static exception_t handleInvocation(bool_t isCall, bool_t isBlocking)
         return EXCEPTION_NONE;
     }
 
-    buffer = lookupIPCBuffer(false, thread);
+    buffer = NULL;
+    if (registerOnly) {
+        word_t type = cap_get_capType(lu_ret.cap);
 
-    status = lookupExtraCaps(thread, buffer, info);
-
-    if (unlikely(status != EXCEPTION_NONE)) {
-        userError("Lookup of extra caps failed.");
-        if (isBlocking) {
-            handleFault(thread);
+        if (unlikely(type != cap_endpoint_cap && type != cap_notification_cap)) {
+            current_syscall_error.type = seL4_IllegalOperation;
+            return EXCEPTION_SYSCALL_ERROR;
         }
-        return EXCEPTION_NONE;
+        if (unlikely(seL4_MessageInfo_get_extraCaps(info) != 0 ||
+                     seL4_MessageInfo_get_length(info) > n_msgRegisters)) {
+            current_syscall_error.type = seL4_IllegalOperation;
+            return EXCEPTION_SYSCALL_ERROR;
+        }
+    } else {
+        buffer = lookupIPCBuffer(false, thread);
+
+        status = lookupExtraCaps(thread, buffer, info);
+
+        if (unlikely(status != EXCEPTION_NONE)) {
+            userError("Lookup of extra caps failed.");
+            if (isBlocking) {
+                handleFault(thread);
+            }
+            return EXCEPTION_NONE;
+        }
     }
 
     /* Syscall error/Preemptible section */
@@ -342,7 +358,7 @@ static exception_t handleInvocation(bool_t isCall, bool_t isBlocking)
 #else
     status = decodeInvocation(seL4_MessageInfo_get_label(info), length,
                               cptr, lu_ret.slot, lu_ret.cap,
-                              isBlocking, isCall, buffer);
+                              isBlocking, isCall, registerOnly, buffer);
 #endif
 
     if (unlikely(status == EXCEPTION_PREEMPTED)) {
@@ -351,7 +367,7 @@ static exception_t handleInvocation(bool_t isCall, bool_t isBlocking)
 
     if (unlikely(status == EXCEPTION_SYSCALL_ERROR)) {
         if (isCall) {
-            replyFromKernel_error(thread);
+            replyFromKernel_error(thread, registerOnly);
         }
         return EXCEPTION_NONE;
     }
@@ -390,7 +406,7 @@ static inline lookupCap_ret_t lookupReply(void)
     return lu_ret;
 }
 #else
-static void handleReply(void)
+static exception_t handleReply(bool_t registerOnly)
 {
     cte_t *callerSlot;
     cap_t callerCap;
@@ -403,37 +419,41 @@ static void handleReply(void)
         tcb_t *caller;
 
         if (cap_reply_cap_get_capReplyMaster(callerCap)) {
-            break;
+            return EXCEPTION_NONE;
         }
         caller = TCB_PTR(cap_reply_cap_get_capTCBPtr(callerCap));
         /* Haskell error:
          * "handleReply: caller must not be the current thread" */
         assert(caller != NODE_STATE(ksCurThread));
-        doReplyTransfer(NODE_STATE(ksCurThread), caller, callerSlot,
-                        cap_reply_cap_get_capReplyCanGrant(callerCap));
-        return;
+        return doReplyTransfer(NODE_STATE(ksCurThread), caller, callerSlot,
+                               cap_reply_cap_get_capReplyCanGrant(callerCap),
+                               registerOnly);
     }
 
     case cap_null_cap:
         /* Do nothing when no caller is pending */
-        return;
+        return EXCEPTION_NONE;
 
     default:
         break;
     }
 
     fail("handleReply: invalid caller cap");
+    return EXCEPTION_NONE;
 }
 #endif
 
 #ifdef CONFIG_KERNEL_MCS
-static void handleRecv(bool_t isBlocking, bool_t canReply)
+static void handleRecv(bool_t isBlocking, bool_t canReply, bool_t UNUSED registerOnly)
 #else
-static void handleRecv(bool_t isBlocking)
+static void handleRecv(bool_t isBlocking, bool_t registerOnly)
 #endif
 {
     word_t epCPtr;
     lookupCap_ret_t lu_ret;
+#ifndef CONFIG_KERNEL_MCS
+    exception_t status;
+#endif
 
     epCPtr = getRegister(NODE_STATE(ksCurThread), capRegister);
 
@@ -469,7 +489,10 @@ static void handleRecv(bool_t isBlocking)
         receiveIPC(NODE_STATE(ksCurThread), ep_cap, isBlocking, reply_cap);
 #else
         deleteCallerCap(NODE_STATE(ksCurThread));
-        receiveIPC(NODE_STATE(ksCurThread), lu_ret.cap, isBlocking);
+        status = receiveIPC(NODE_STATE(ksCurThread), lu_ret.cap, isBlocking, registerOnly);
+        if (unlikely(status == EXCEPTION_SYSCALL_ERROR)) {
+            replyFromKernel_error(NODE_STATE(ksCurThread), registerOnly);
+        }
 #endif
         break;
 
@@ -518,9 +541,9 @@ static inline void mcsPreemptionPoint(void)
     }
 }
 #else
-#define handleRecv(isBlocking, canReply) handleRecv(isBlocking)
+#define handleRecv(isBlocking, canReply, registerOnly) handleRecv(isBlocking, registerOnly)
 #define mcsPreemptionPoint()
-#define handleInvocation(isCall, isBlocking, canDonate, firstPhase, cptr) handleInvocation(isCall, isBlocking)
+#define handleInvocation(isCall, isBlocking, canDonate, firstPhase, registerOnly, cptr) handleInvocation(isCall, isBlocking, registerOnly)
 #endif
 
 static void handleYield(void)
@@ -542,11 +565,12 @@ static void handleYield(void)
 exception_t handleSyscall(syscall_t syscall)
 {
     exception_t ret;
+
     MCS_DO_IF_BUDGET({
         switch (syscall)
         {
         case SysSend:
-            ret = handleInvocation(false, true, false, false, getRegister(NODE_STATE(ksCurThread), capRegister));
+            ret = handleInvocation(false, true, false, false, false, getRegister(NODE_STATE(ksCurThread), capRegister));
             if (unlikely(ret != EXCEPTION_NONE)) {
                 mcsPreemptionPoint();
                 checkInterrupt(/* was_interrupt_entry */ false);
@@ -555,7 +579,7 @@ exception_t handleSyscall(syscall_t syscall)
             break;
 
         case SysNBSend:
-            ret = handleInvocation(false, false, false, false, getRegister(NODE_STATE(ksCurThread), capRegister));
+            ret = handleInvocation(false, false, false, false, false, getRegister(NODE_STATE(ksCurThread), capRegister));
             if (unlikely(ret != EXCEPTION_NONE)) {
                 mcsPreemptionPoint();
                 checkInterrupt(/* was_interrupt_entry */ false);
@@ -563,7 +587,7 @@ exception_t handleSyscall(syscall_t syscall)
             break;
 
         case SysCall:
-            ret = handleInvocation(true, true, true, false, getRegister(NODE_STATE(ksCurThread), capRegister));
+            ret = handleInvocation(true, true, true, false, false, getRegister(NODE_STATE(ksCurThread), capRegister));
             if (unlikely(ret != EXCEPTION_NONE)) {
                 mcsPreemptionPoint();
                 checkInterrupt(/* was_interrupt_entry */ false);
@@ -571,60 +595,114 @@ exception_t handleSyscall(syscall_t syscall)
             break;
 
         case SysRecv:
-            handleRecv(true, true);
+            handleRecv(true, true, false);
             break;
 #ifndef CONFIG_KERNEL_MCS
         case SysReply:
-            handleReply();
+            ret = handleReply(false);
+            if (unlikely(ret == EXCEPTION_SYSCALL_ERROR)) {
+                replyFromKernel_error(NODE_STATE(ksCurThread), false);
+            }
             break;
 
         case SysReplyRecv:
-            handleReply();
-            handleRecv(true, true);
+            ret = handleReply(false);
+            if (unlikely(ret == EXCEPTION_SYSCALL_ERROR)) {
+                replyFromKernel_error(NODE_STATE(ksCurThread), false);
+                break;
+            }
+            handleRecv(true, true, false);
             break;
 
 #else /* CONFIG_KERNEL_MCS */
         case SysWait:
-            handleRecv(true, false);
+            handleRecv(true, false, false);
             break;
 
         case SysNBWait:
-            handleRecv(false, false);
+            handleRecv(false, false, false);
             break;
         case SysReplyRecv: {
             cptr_t reply = getRegister(NODE_STATE(ksCurThread), replyRegister);
-            ret = handleInvocation(false, false, true, true, reply);
+            ret = handleInvocation(false, false, true, true, false, reply);
             /* reply cannot error and is not preemptible */
             assert(ret == EXCEPTION_NONE);
-            handleRecv(true, true);
+            handleRecv(true, true, false);
             break;
         }
 
         case SysNBSendRecv: {
             cptr_t dest = getNBSendRecvDest();
-            ret = handleInvocation(false, false, true, true, dest);
+            ret = handleInvocation(false, false, true, true, false, dest);
             if (unlikely(ret != EXCEPTION_NONE)) {
                 mcsPreemptionPoint();
                 checkInterrupt(/* was_interrupt_entry */ false);
                 break;
             }
-            handleRecv(true, true);
+            handleRecv(true, true, false);
             break;
         }
 
         case SysNBSendWait:
-            ret = handleInvocation(false, false, true, true, getRegister(NODE_STATE(ksCurThread), replyRegister));
+            ret = handleInvocation(false, false, true, true, false, getRegister(NODE_STATE(ksCurThread), replyRegister));
             if (unlikely(ret != EXCEPTION_NONE)) {
                 mcsPreemptionPoint();
                 checkInterrupt(/* was_interrupt_entry */ false);
                 break;
             }
-            handleRecv(true, false);
+            handleRecv(true, false, false);
             break;
 #endif
         case SysNBRecv:
-            handleRecv(false, true);
+            handleRecv(false, true, false);
             break;
+
+#ifndef CONFIG_KERNEL_MCS
+        case SysRegSend:
+            ret = handleInvocation(false, true, false, false, true, getRegister(NODE_STATE(ksCurThread), capRegister));
+            if (unlikely(ret != EXCEPTION_NONE)) {
+                checkInterrupt(/* was_interrupt_entry */ false);
+            }
+            break;
+
+        case SysRegNBSend:
+            ret = handleInvocation(false, false, false, false, true, getRegister(NODE_STATE(ksCurThread), capRegister));
+            if (unlikely(ret != EXCEPTION_NONE)) {
+                checkInterrupt(/* was_interrupt_entry */ false);
+            }
+            break;
+
+        case SysRegCall:
+            ret = handleInvocation(true, true, true, false, true, getRegister(NODE_STATE(ksCurThread), capRegister));
+            if (unlikely(ret != EXCEPTION_NONE)) {
+                checkInterrupt(/* was_interrupt_entry */ false);
+            }
+            break;
+
+        case SysRegRecv:
+            handleRecv(true, true, true);
+            break;
+
+        case SysRegReply:
+            ret = handleReply(true);
+            if (unlikely(ret == EXCEPTION_SYSCALL_ERROR)) {
+                replyFromKernel_error(NODE_STATE(ksCurThread), true);
+            }
+            break;
+
+        case SysRegReplyRecv:
+            ret = handleReply(true);
+            if (unlikely(ret == EXCEPTION_SYSCALL_ERROR)) {
+                replyFromKernel_error(NODE_STATE(ksCurThread), true);
+                break;
+            }
+            handleRecv(true, true, true);
+            break;
+
+        case SysRegNBRecv:
+            handleRecv(false, true, true);
+            break;
+#endif
 
         case SysYield:
             handleYield();
